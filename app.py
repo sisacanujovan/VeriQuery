@@ -166,40 +166,57 @@ ALLOWED_OPERATIONS = {"sum", "mean", "count", "min", "max"}
 
 def local_plan(question, columns):
     """Interpret a few common question patterns without using an API."""
-    q = question.lower()
 
-    if any(word in q for word in ("average", "mean", "avg")):
-        operation = "mean"
-    elif any(word in q for word in ("count", "how many", "number of")):
-        operation = "count"
-    elif any(word in q for word in ("highest", "maximum", "max", "most")):
-        operation = "max"
-    elif any(word in q for word in ("lowest", "minimum", "min", "least")):
-        operation = "min"
-    elif any(word in q for word in ("total", "sum", "overall")):
-        operation = "sum"
-    else:
-        return None
+    def normalise(text):
+        return " ".join(re.sub(r"[_\-]+", " ", str(text).lower()).split())
 
-    mentioned_columns = [
-        col for col in columns
-        if str(col).lower() in q
-    ]
+    q = normalise(question)
+
+    # Match whole words only (allowing a plural "s"). Longer names go first
+    # so that "unit price" is not also read as "price".
+    found = {}
+    remaining = q
+    for col in sorted(columns, key=lambda c: len(normalise(c)), reverse=True):
+        name = normalise(col)
+        if not name:
+            continue
+        pattern = rf"(?<!\w){re.escape(name)}s?(?!\w)"
+        match = re.search(pattern, remaining)
+        if match:
+            found[col] = match.start()
+            # Blank out the match without moving the other words.
+            remaining = re.sub(pattern, lambda m: "#" * len(m.group()), remaining)
 
     group_by = None
-    for col in columns:
-        col_name = str(col).lower()
-        pattern = rf"\b(by|per|for each)\s+{re.escape(col_name)}\b"
-
-        if re.search(pattern, q):
+    for col, position in found.items():
+        if re.search(r"\b(by|per|for each|in each)\s+$", q[:position]):
             group_by = col
             break
 
-    metric = mentioned_columns[0] if mentioned_columns else None
+    # Look for the operation outside column names, using whole words.
+    keywords = {
+        "mean": ("average", "mean", "avg"),
+        "count": ("count", "how many", "number of"),
+        "max": ("highest", "maximum", "max", "most"),
+        "min": ("lowest", "minimum", "min", "least"),
+        "sum": ("total", "sum", "overall"),
+    }
+    operation = next(
+        (
+            name
+            for name, words in keywords.items()
+            if any(re.search(rf"\b{word}\b", remaining) for word in words)
+        ),
+        None,
+    )
+    if operation is None:
+        return None
+
+    measures = [col for col in sorted(found, key=found.get) if col != group_by]
 
     return {
         "operation": operation,
-        "metric": metric,
+        "metric": measures[0] if measures else None,
         "group_by": group_by,
         "reason": "Interpreted locally from the question.",
     }
@@ -272,7 +289,6 @@ Question: {question}
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=schema,
-            temperature=0,
         ),
     )
 
@@ -298,6 +314,9 @@ def run_plan(df, plan):
 
     if metric is not None and metric not in df.columns:
         raise ValueError(f"Unknown measure column: {metric}")
+
+    if group_by is not None and group_by == metric and operation != "count":
+        raise ValueError("The measure and grouping columns must be different.")
 
     if operation != "count":
         if metric is None:
@@ -402,7 +421,7 @@ except Exception as exc:
 # ---------------------- Data preview and quality checks ----------------------
 
 with st.expander("Preview uploaded data", expanded=True):
-    st.dataframe(df.head(10), use_container_width=True)
+    st.dataframe(df.head(10), width="stretch")
 
 st.markdown("### Data quality")
 c1, c2, c3, c4 = st.columns(4)
@@ -442,7 +461,7 @@ if not use_ai:
         "and use the exact column names."
     )
 
-if st.button("Analyze data", type="primary", use_container_width=False):
+if st.button("Analyze data", type="primary"):
     if not question.strip():
         st.warning("Enter a question first.")
         st.stop()
@@ -469,7 +488,7 @@ if st.button("Analyze data", type="primary", use_container_width=False):
         )
 
         st.markdown("### Result")
-        st.dataframe(result, hide_index=True, use_container_width=True)
+        st.dataframe(result, hide_index=True, width="stretch")
 
         group_by = plan.get("group_by")
         numeric_columns = result.select_dtypes(include="number").columns
@@ -498,8 +517,9 @@ if st.button("Analyze data", type="primary", use_container_width=False):
                 language="python",
             )
 
+        interpreter = "Gemini" if use_ai else "The local interpreter"
         st.caption(
-            "Gemini interprets the question; Python validates the plan "
+            f"{interpreter} reads the question; Python validates the plan "
             "and Pandas calculates the displayed result."
         )
 
@@ -509,7 +529,7 @@ if st.button("Analyze data", type="primary", use_container_width=False):
 
         if use_ai and any(
             phrase in error_text.lower()
-            for phrase in ("quota", "rate", "429", "unavailable", "timeout")
+            for phrase in ("quota", "rate limit", "429", "unavailable", "timeout")
         ):
             st.info(
                 "Gemini may be temporarily unavailable or rate-limited. "

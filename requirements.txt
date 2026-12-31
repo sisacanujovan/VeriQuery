@@ -1,6 +1,5 @@
-streamlit
+streamlit>=1.50
 pandas
 openpyxl
-openai
 python-dotenv
 google-genai

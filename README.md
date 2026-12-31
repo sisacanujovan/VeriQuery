@@ -246,7 +246,7 @@ Create a `.env` file:
 
 ```env
 GEMINI_API_KEY=your_api_key_here
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 ```
 
 **Never upload your API key to GitHub.**
